@@ -88,7 +88,12 @@ impl WebSocketStream {
         };
         ws.set_onmessage(Some(on_message_callback.as_ref().unchecked_ref()));
 
+        // Held while the socket opens: a connect dropped before the socket
+        // opened or failed closes it, so a connection the browser completes
+        // later is not left open with no reader.
+        let mut opening = Opening(Some(ws.clone()));
         let result = futures_util::future::select(open_rx, err_rx).await;
+        opening.0 = None;
         ws.set_onopen(None);
         ws.set_onerror(None);
         let ws = match result {
@@ -135,6 +140,22 @@ impl WebSocketStream {
             _on_error_callback: on_error_callback,
             _on_close_callback: on_close_callback,
         })
+    }
+}
+
+/// A socket whose connect is waiting for it to open. Dropping it while it
+/// still holds the socket detaches the connect's callbacks from the socket and
+/// closes it.
+struct Opening(Option<WebSocket>);
+
+impl Drop for Opening {
+    fn drop(&mut self) {
+        if let Some(ws) = self.0.take() {
+            ws.set_onopen(None);
+            ws.set_onerror(None);
+            ws.set_onmessage(None);
+            let _r = ws.close();
+        }
     }
 }
 
